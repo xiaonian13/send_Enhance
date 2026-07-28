@@ -1,0 +1,108 @@
+#include "xaxivdma.h"
+#include "xvtc.h"
+#include "xparameters.h"
+#include "xil_printf.h"
+#include "xil_cache.h"
+#include "sleep.h"
+
+// =======================================================
+// 物理内存区与分辨率定义
+// =======================================================
+#define FRAME_BUFFER_ADDR   (UINTPTR)0x10000000
+#define ACTIVE_WIDTH        256
+#define ACTIVE_HEIGHT       256
+
+// 256 像素 * 16-bit(2字节) = 512 字节
+#define STRIDE              (ACTIVE_WIDTH * 2)
+#define FRAME_SIZE          (STRIDE * ACTIVE_HEIGHT)
+
+static XAxiVdma AxiVdma;
+static XVtc VtcInst;
+
+// =======================================================
+// 图卡生成函数 (256x256 渐变条带)
+// =======================================================
+static void GenerateTestImage() {
+    u16 *Ptr = (u16*)FRAME_BUFFER_ADDR;
+    for (u32 i = 0; i < (ACTIVE_WIDTH * ACTIVE_HEIGHT); i++) {
+        Ptr[i] = ((i % ACTIVE_WIDTH) / 32) * 0x2000; // 简单的黑白/伪彩渐变
+    }
+    // 强制刷新 Cache，确保 VDMA 读到的是物理内存中的最新数据
+    Xil_DCacheFlushRange(FRAME_BUFFER_ADDR, FRAME_SIZE);
+}
+
+int main(void) {
+    xil_printf("\r\n######################################################\r\n");
+    xil_printf("### VDMA + VTC (No Interrupts, Pure Polling Mode)  ###\r\n");
+    xil_printf("######################################################\r\n\r\n");
+
+    // 1. 生成内存数据
+    GenerateTestImage();
+    xil_printf("Test image generated in DDR at 0x%08X.\r\n", FRAME_BUFFER_ADDR);
+
+    // =======================================================
+    // 2. 彻底复位 VDMA
+    // =======================================================
+    xil_printf("Resetting VDMA...\r\n");
+    XAxiVdma_Config *VdmaCfg = XAxiVdma_LookupConfig(XPAR_AXIVDMA_0_DEVICE_ID);
+    XAxiVdma_CfgInitialize(&AxiVdma, VdmaCfg, VdmaCfg->BaseAddress);
+    XAxiVdma_Reset(&AxiVdma, XAXIVDMA_READ);
+    while (XAxiVdma_ResetNotDone(&AxiVdma, XAXIVDMA_READ));
+
+    // =======================================================
+    // 3. 使用官方 API 配置 VTC 时序
+    // =======================================================
+    xil_printf("Configuring VTC Timing (256x256)...\r\n");
+    XVtc_Config *VtcConfig = XVtc_LookupConfig(XPAR_VTC_0_DEVICE_ID);
+    XVtc_CfgInitialize(&VtcInst, VtcConfig, VtcConfig->BaseAddress);
+
+    XVtc_Timing Timing;
+    // 水平方向
+    Timing.HActiveVideo = ACTIVE_WIDTH;
+    Timing.HFrontPorch  = 8;
+    Timing.HSyncWidth   = 16;
+    Timing.HBackPorch   = 120;
+    Timing.HSyncPolarity = 1;
+    // 垂直方向
+    Timing.VActiveVideo = ACTIVE_HEIGHT;
+    Timing.V0FrontPorch = 4;
+    Timing.V0SyncWidth  = 2;
+    Timing.V0BackPorch  = 138;
+    Timing.V0SyncPolarity = 1;
+
+    XVtc_SetGeneratorTiming(&VtcInst, &Timing);
+    XVtc_EnableGenerator(&VtcInst);
+
+    // 留出时间让硬件时钟域和 Video Out 状态机同步
+    usleep(50000);
+
+    // =======================================================
+    // 4. 启动 VDMA 管道
+    // =======================================================
+    xil_printf("Starting VDMA Pipeline...\r\n");
+    XAxiVdma_DmaSetup ReadCfg = {0};
+    ReadCfg.VertSizeInput      = ACTIVE_HEIGHT;
+    ReadCfg.HoriSizeInput      = STRIDE;  // 512 字节
+    ReadCfg.Stride             = STRIDE;  // 512 字节
+    ReadCfg.EnableCircularBuf  = 1;       // 循环发送
+    ReadCfg.EnableSync         = 0;       // Free-run 模式，不需要 Genlock
+
+    XAxiVdma_DmaConfig(&AxiVdma, XAXIVDMA_READ, &ReadCfg);
+    for (int i = 0; i < 3; i++) {
+        ReadCfg.FrameStoreStartAddr[i] = FRAME_BUFFER_ADDR;
+    }
+    XAxiVdma_DmaSetBufferAddr(&AxiVdma, XAXIVDMA_READ, ReadCfg.FrameStoreStartAddr);
+    XAxiVdma_DmaStart(&AxiVdma, XAXIVDMA_READ);
+
+    xil_printf("Pipeline Running! Check your logic analyzer now.\r\n\r\n");
+
+    // =======================================================
+    // 5. 监控状态
+    // =======================================================
+    while (1) {
+        sleep(2);
+        xil_printf("VDMA Stat: 0x%08X\r\n", XAxiVdma_GetStatus(&AxiVdma, XAXIVDMA_READ));
+    }
+
+    return 0;
+}

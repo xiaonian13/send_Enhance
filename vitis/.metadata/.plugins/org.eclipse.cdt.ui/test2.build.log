@@ -1,0 +1,21 @@
+22:23:27 **** Incremental Build of configuration Debug for project test2 ****
+make all 
+'Building file: ../src/main.c'
+'Invoking: ARM v8 gcc compiler'
+aarch64-none-elf-gcc -Wall -O0 -g3 -c -fmessage-length=0 -MT"src/main.o" -IC:/Users/19916/Desktop/send3/vitis/send3/export/send3/sw/send3/standalone_domain/bspinclude/include -MMD -MP -MF"src/main.d" -MT"src/main.o" -o "src/main.o" "../src/main.c"
+'Finished building: ../src/main.c'
+' '
+'Building target: test2.elf'
+'Invoking: ARM v8 gcc linker'
+aarch64-none-elf-gcc -Wl,-T -Wl,../src/lscript.ld -LC:/Users/19916/Desktop/send3/vitis/send3/export/send3/sw/send3/standalone_domain/bsplib/lib -o "test2.elf"  ./src/echo.o ./src/i2c_access.o ./src/iic_phyreset.o ./src/main.o ./src/platform.o ./src/platform_mb.o ./src/platform_ppc.o ./src/platform_zynq.o ./src/platform_zynqmp.o ./src/sfp.o ./src/si5324.o   -Wl,--start-group,-lxil,-lgcc,-lc,--end-group -Wl,--start-group,-lxil,-llwip4,-lgcc,-lc,--end-group
+'Finished building target: test2.elf'
+' '
+'Invoking: ARM v8 Print Size'
+aarch64-none-elf-size test2.elf  |tee "test2.elf.size"
+   text	   data	    bss	    dec	    hex	filename
+ 136228	   7680	4346100	4490008	 448318	test2.elf
+'Finished building: test2.elf.size'
+' '
+
+22:23:30 Build Finished (took 2s.879ms)
+

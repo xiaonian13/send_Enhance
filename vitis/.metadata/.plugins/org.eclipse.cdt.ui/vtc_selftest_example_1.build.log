@@ -1,0 +1,21 @@
+16:18:21 **** Build of configuration Debug for project vtc_selftest_example_1 ****
+make all 
+'Building file: ../src/vtc_selftest_example.c'
+'Invoking: ARM v8 gcc compiler'
+aarch64-none-elf-gcc -Wall -O0 -g3 -c -fmessage-length=0 -MT"src/vtc_selftest_example.o" -IC:/Users/19916/Desktop/send3/vitis/send3/export/send3/sw/send3/standalone_domain/bspinclude/include -MMD -MP -MF"src/vtc_selftest_example.d" -MT"src/vtc_selftest_example.o" -o "src/vtc_selftest_example.o" "../src/vtc_selftest_example.c"
+'Finished building: ../src/vtc_selftest_example.c'
+' '
+'Building target: vtc_selftest_example_1.elf'
+'Invoking: ARM v8 gcc linker'
+aarch64-none-elf-gcc -Wl,-T -Wl,../src/lscript.ld -LC:/Users/19916/Desktop/send3/vitis/send3/export/send3/sw/send3/standalone_domain/bsplib/lib -o "vtc_selftest_example_1.elf"  ./src/vtc_selftest_example.o   -Wl,--start-group,-lxil,-lgcc,-lc,--end-group -Wl,--start-group,-lxil,-llwip4,-lgcc,-lc,--end-group
+'Finished building target: vtc_selftest_example_1.elf'
+' '
+'Invoking: ARM v8 Print Size'
+aarch64-none-elf-size vtc_selftest_example_1.elf  |tee "vtc_selftest_example_1.elf.size"
+   text	   data	    bss	    dec	    hex	filename
+  43820	   2072	  20836	  66728	  104a8	vtc_selftest_example_1.elf
+'Finished building: vtc_selftest_example_1.elf.size'
+' '
+
+16:18:23 Build Finished (took 1s.977ms)
+

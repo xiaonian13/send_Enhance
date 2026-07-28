@@ -1,0 +1,52 @@
+{
+   "ActiveEmotionalView":"Default View",
+   "Default View_ScaleFactor":"0.871131",
+   "Default View_TopLeft":"976,152",
+   "ExpandedHierarchyInLayout":"",
+   "guistr":"# # String gsaved with Nlview 7.0r6  2020-01-29 bk=1.5227 VDI=41 GEI=36 GUI=JA:10.0 non-TLS
+#  -string -flagsOSRD
+preplace port CA_X_CLK_N -pg 1 -lvl 7 -x 2410 -y 330 -defaultsOSRD
+preplace port CA_X_CLK_P -pg 1 -lvl 7 -x 2410 -y 310 -defaultsOSRD
+preplace portBus CA_X_DAT_N -pg 1 -lvl 7 -x 2410 -y 370 -defaultsOSRD
+preplace portBus CA_X_DAT_P -pg 1 -lvl 7 -x 2410 -y 350 -defaultsOSRD
+preplace inst axi_smc -pg 1 -lvl 4 -x 1530 -y 500 -defaultsOSRD
+preplace inst axi_vdma_0 -pg 1 -lvl 3 -x 1180 -y 510 -defaultsOSRD
+preplace inst camlink_tx_wrapper_0 -pg 1 -lvl 6 -x 2220 -y 340 -defaultsOSRD
+preplace inst ps8_0_axi_periph -pg 1 -lvl 2 -x 830 -y 770 -defaultsOSRD
+preplace inst rst_ps8_0_62M -pg 1 -lvl 1 -x 340 -y 930 -defaultsOSRD
+preplace inst system_ila_0 -pg 1 -lvl 6 -x 2220 -y 130 -defaultsOSRD
+preplace inst util_vector_logic_0 -pg 1 -lvl 5 -x 1850 -y 60 -defaultsOSRD
+preplace inst v_axi4s_vid_out_0 -pg 1 -lvl 4 -x 1530 -y 200 -defaultsOSRD
+preplace inst v_tc_0 -pg 1 -lvl 3 -x 1180 -y 180 -defaultsOSRD
+preplace inst xlconcat_0 -pg 1 -lvl 5 -x 1850 -y 710 -defaultsOSRD
+preplace inst xlconstant_0 -pg 1 -lvl 3 -x 1180 -y 370 -defaultsOSRD
+preplace inst xlconstant_1 -pg 1 -lvl 4 -x 1530 -y 720 -defaultsOSRD
+preplace inst zynq_ultra_ps_e_0 -pg 1 -lvl 1 -x 340 -y 720 -defaultsOSRD
+preplace netloc camlink_tx_wrapper_0_CA_X_CLK_N 1 6 1 NJ 330
+preplace netloc camlink_tx_wrapper_0_CA_X_CLK_P 1 6 1 NJ 310
+preplace netloc camlink_tx_wrapper_0_CA_X_DAT_N 1 6 1 NJ 370
+preplace netloc camlink_tx_wrapper_0_CA_X_DAT_P 1 6 1 NJ 350
+preplace netloc rst_ps8_0_62M_peripheral_aresetn 1 1 3 670 610 1010 610 1380
+preplace netloc rst_ps8_0_62M_peripheral_reset 1 1 5 N 930 NJ 930 1390J 420 1700J 400 2020
+preplace netloc util_vector_logic_0_Res 1 5 1 2000 60n
+preplace netloc v_axi4s_vid_out_0_vid_active_video 1 4 2 N 120 2040
+preplace netloc v_axi4s_vid_out_0_vid_data 1 4 2 1690 180 NJ
+preplace netloc v_axi4s_vid_out_0_vid_vblank 1 4 2 1700 170 2030J
+preplace netloc v_axi4s_vid_out_0_vtg_ce 1 2 3 1010 20 NJ 20 1670
+preplace netloc xlconcat_0_dout 1 5 1 2050 140n
+preplace netloc xlconstant_0_dout 1 3 1 1360 200n
+preplace netloc xlconstant_1_dout 1 4 1 NJ 720
+preplace netloc zynq_ultra_ps_e_0_pl_clk0 1 0 6 20 620 660 530 980 30 1370 410 NJ 410 2010
+preplace netloc zynq_ultra_ps_e_0_pl_resetn0 1 0 2 30 630 650
+preplace netloc axi_smc_M00_AXI 1 0 5 10 10 NJ 10 NJ 10 NJ 10 1680
+preplace netloc axi_vdma_0_M_AXIS_MM2S 1 3 1 1350 140n
+preplace netloc axi_vdma_0_M_AXI_MM2S 1 3 1 N 480
+preplace netloc ps8_0_axi_periph_M00_AXI 1 2 1 1000 470n
+preplace netloc ps8_0_axi_periph_M01_AXI 1 2 1 990 90n
+preplace netloc v_tc_0_vtiming_out 1 3 1 N 160
+preplace netloc zynq_ultra_ps_e_0_M_AXI_HPM0_LPD 1 1 1 680 690n
+levelinfo -pg 1 -10 340 830 1180 1530 1850 2220 2410
+pagesize -pg 1 -db -bbox -sgen -10 0 2580 1030
+"
+}
+

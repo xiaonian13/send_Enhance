@@ -1,0 +1,206 @@
+#include "xparameters.h"
+#include "netif/xadapter.h"
+#include "platform.h"
+#include "xil_printf.h"
+#include "xil_cache.h"
+#include "lwip/tcp.h"
+#include "lwip/init.h"
+#include "xaxivdma.h"
+#include "xvtc.h"
+#include <string.h>
+
+// ===== 视频引擎配置 =====
+#define FRAME_BUFFER_ADDR   (UINTPTR)0x10000000 // 请确保 lscript.ld 中堆栈未覆盖此区域!
+#define ACTIVE_WIDTH        256
+#define ACTIVE_HEIGHT       256
+#define BYTES_PER_PIXEL     2
+#define STRIDE              (ACTIVE_WIDTH * BYTES_PER_PIXEL)
+#define FRAME_SIZE          (STRIDE * ACTIVE_HEIGHT)
+#define MAX_FRAMES          100
+
+// ===== 全局变量 =====
+struct netif echo_netif;
+static XAxiVdma AxiVdma;
+static XVtc Vtc;
+
+// 帧状态控制 (生产者-消费者解耦)
+volatile u32 write_frame_idx = 0; // 网络存图用的索引
+volatile u32 read_frame_idx = 0;  // VDMA发图用的索引
+volatile u8  system_ready = 0;    // 系统是否就绪标志
+
+// ==========================================
+// 1. 内部测试图像生成 (预先填充 100 帧灰度渐变图)
+// ==========================================
+void Generate_Gray_Images(void) {
+    xil_printf("Generating %d internal test frames...\r\n", MAX_FRAMES);
+    for (int f = 0; f < MAX_FRAMES; f++) {
+        UINTPTR target_addr = FRAME_BUFFER_ADDR + (f * FRAME_SIZE);
+        u16 *pixel_ptr = (u16 *)target_addr;
+
+        // 生成一个移动的渐变条，方便肉眼观察 400FPS 的平滑度
+        u16 gray_val = (f * 255 / MAX_FRAMES);
+        u16 combined_pixel = (gray_val << 8) | gray_val; // 16-bit 灰度像素
+
+        for (int i = 0; i < (ACTIVE_WIDTH * ACTIVE_HEIGHT); i++) {
+            pixel_ptr[i] = combined_pixel;
+        }
+        // 刷新 Cache，确保数据进入 DDR
+        Xil_DCacheFlushRange(target_addr, FRAME_SIZE);
+    }
+    xil_printf("Internal test frames generated!\r\n");
+}
+
+// ==========================================
+// 2. 视频硬件初始化模块
+// ==========================================
+void Init_Video_System(void) {
+    xil_printf("Initializing VTC and VDMA...\r\n");
+
+    // 初始化 VTC
+    XVtc_Config *VtcConfig = XVtc_LookupConfig(XPAR_VTC_0_DEVICE_ID);
+    XVtc_CfgInitialize(&Vtc, VtcConfig, VtcConfig->BaseAddress);
+
+    XVtc_Timing vtcTiming;
+    memset(&vtcTiming, 0, sizeof(XVtc_Timing));
+    vtcTiming.HActiveVideo = 256; vtcTiming.HFrontPorch = 8; vtcTiming.HSyncWidth = 16; vtcTiming.HBackPorch = 120;
+    vtcTiming.VActiveVideo = 256; vtcTiming.V0FrontPorch = 4; vtcTiming.V0SyncWidth = 2; vtcTiming.V0BackPorch = 138;
+    XVtc_SetGeneratorTiming(&Vtc, &vtcTiming);
+    XVtc_Enable(&Vtc);
+    XVtc_WriteReg(VtcConfig->BaseAddress, 0x00, XVtc_ReadReg(VtcConfig->BaseAddress, 0x00) | 0x22); // 强制点火
+
+    // 初始化 VDMA
+    XAxiVdma_Config *VdmaConfig = XAxiVdma_LookupConfig(XPAR_AXIVDMA_0_DEVICE_ID);
+    XAxiVdma_CfgInitialize(&AxiVdma, VdmaConfig, VdmaConfig->BaseAddress);
+
+    XAxiVdma_DmaSetup ReadCfg;
+    ReadCfg.VertSizeInput = 256;
+    ReadCfg.HoriSizeInput = STRIDE;
+    ReadCfg.Stride = STRIDE;
+    // 关键修改：关闭环形缓冲，由软件手动控制地址来实现极速换帧
+    ReadCfg.EnableCircularBuf = 0;
+    ReadCfg.EnableFrameCounter = 0;
+
+    XAxiVdma_DmaConfig(&AxiVdma, XAXIVDMA_READ, &ReadCfg);
+    UINTPTR Addrs[1] = {FRAME_BUFFER_ADDR};
+    XAxiVdma_DmaSetBufferAddr(&AxiVdma, XAXIVDMA_READ, Addrs);
+
+    // 使能中断标志位，以便能够轮询 Bit 12 (IOC_Irq)
+    XAxiVdma_IntrEnable(&AxiVdma, XAXIVDMA_IXR_COMPLETION_MASK, XAXIVDMA_READ);
+    XAxiVdma_DmaStart(&AxiVdma, XAXIVDMA_READ);
+
+    xil_printf("Video Hardware Ready!\r\n");
+}
+
+// ==========================================
+// 3. TCP 网络接收模块 (完美的流重组)
+// ==========================================
+err_t tcp_recv_callback(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t err) {
+    if (!p) {
+        tcp_close(tpcb);
+        xil_printf("\r\nClient Disconnected.\r\n");
+        return ERR_OK;
+    }
+    tcp_recved(tpcb, p->tot_len);
+
+    static u32 offset = 0;
+    struct pbuf *q;
+
+    // 遍历 pbuf 链表，完美处理 TCP 粘包/拆包
+    for (q = p; q != NULL; q = q->next) {
+        u32 copy_len = q->len;
+        u32 src_offset = 0;
+
+        while (copy_len > 0) {
+            u32 space_left = FRAME_SIZE - offset;
+            u32 chunk = (copy_len < space_left) ? copy_len : space_left;
+
+            UINTPTR target = FRAME_BUFFER_ADDR + (write_frame_idx * FRAME_SIZE) + offset;
+            memcpy((void*)target, (u8*)q->payload + src_offset, chunk);
+
+            offset += chunk;
+            src_offset += chunk;
+            copy_len -= chunk;
+
+            // 存满了一张完整的图片
+            if (offset >= FRAME_SIZE) {
+                // 刷入内存，确保 VDMA 拿到最新数据
+                Xil_DCacheFlushRange(FRAME_BUFFER_ADDR + (write_frame_idx * FRAME_SIZE), FRAME_SIZE);
+
+                // 更新写指针 (环形覆盖)
+                write_frame_idx = (write_frame_idx + 1) % MAX_FRAMES;
+                offset = 0;
+            }
+        }
+    }
+    pbuf_free(p);
+    return ERR_OK;
+}
+
+err_t accept_callback(void *arg, struct tcp_pcb *newpcb, err_t err) {
+    xil_printf("\r\nClient Connected! Ready to update frames.\r\n");
+    tcp_recv(newpcb, tcp_recv_callback);
+    return ERR_OK;
+}
+
+// ==========================================
+// 4. 主函数与解耦轮询循环
+// ==========================================
+int main() {
+    ip_addr_t ipaddr, netmask, gw;
+    unsigned char mac[] = { 0x00, 0x0a, 0x35, 0x00, 0x01, 0x02 };
+
+    init_platform();
+
+    // 1. 生成预制测试图
+    Generate_Gray_Images();
+
+    // 2. 初始化硬件
+    Init_Video_System();
+
+    // 3. 网络配置
+    lwip_init();
+    IP4_ADDR(&ipaddr,  192, 168, 1, 10);
+    IP4_ADDR(&netmask, 255, 255, 255, 0);
+    IP4_ADDR(&gw,      192, 168, 1, 1);
+
+    if (!xemac_add(&echo_netif, &ipaddr, &netmask, &gw, mac, XPAR_XEMACPS_0_BASEADDR)) {
+        xil_printf("Error adding Network interface\n\r");
+        return -1;
+    }
+    netif_set_default(&echo_netif);
+    platform_enable_interrupts();
+    netif_set_up(&echo_netif);
+
+    struct tcp_pcb *pcb = tcp_new();
+    tcp_bind(pcb, IP_ADDR_ANY, 5001);
+    pcb = tcp_listen(pcb);
+    tcp_accept(pcb, accept_callback);
+
+    xil_printf("--- System Ready: VDMA playing internal frames at 400FPS ---\r\n");
+    xil_printf("--- Listening on 192.168.1.10:5001 to update frames ---\r\n");
+
+    u32 VdmaBase = AxiVdma.BaseAddr;
+    system_ready = 1;
+
+    // 核心大循环：异步解耦
+    while (1) {
+        // [A. 存图任务] 处理网络事件
+        xemacif_input(&echo_netif);
+
+        // [B. 发图任务] 高频轮询 VDMA 帧完成标志 (Bit 12)
+        u32 status = XAxiVdma_ReadReg(VdmaBase, 0x34);
+        if (status & 0x1000) {
+            // 立即清除完成标志
+            XAxiVdma_WriteReg(VdmaBase, 0x34, 0x1000);
+
+            // 更新读指针并切换地址
+            read_frame_idx = (read_frame_idx + 1) % MAX_FRAMES;
+            UINTPTR next_addr = FRAME_BUFFER_ADDR + (read_frame_idx * FRAME_SIZE);
+
+            // 直接操作底层寄存器动态换帧 (0x5C: MM2S_Start_Address_0)
+            // 这是 Park Mode 下最快、最稳的换帧方式
+            XAxiVdma_WriteReg(VdmaBase, 0x5C, next_addr);
+        }
+    }
+    return 0;
+}

@@ -1,0 +1,21 @@
+20:10:46 **** Incremental Build of configuration Debug for project tcp_test ****
+make all 
+'Building file: ../src/main.c'
+'Invoking: ARM v8 gcc compiler'
+aarch64-none-elf-gcc -Wall -O0 -g3 -c -fmessage-length=0 -MT"src/main.o" -IC:/Users/19916/Desktop/send2/vitis/send1/export/send1/sw/send1/standalone_domain/bspinclude/include -MMD -MP -MF"src/main.d" -MT"src/main.o" -o "src/main.o" "../src/main.c"
+'Finished building: ../src/main.c'
+' '
+'Building target: tcp_test.elf'
+'Invoking: ARM v8 gcc linker'
+aarch64-none-elf-gcc -Wl,-T -Wl,../src/lscript.ld -LC:/Users/19916/Desktop/send2/vitis/send1/export/send1/sw/send1/standalone_domain/bsplib/lib -o "tcp_test.elf"  ./src/i2c_access.o ./src/iic_phyreset.o ./src/main.o ./src/platform.o ./src/platform_mb.o ./src/platform_ppc.o ./src/platform_zynq.o ./src/platform_zynqmp.o ./src/sfp.o ./src/si5324.o ./src/video_engine.o   -Wl,--start-group,-lxil,-lgcc,-lc,--end-group -Wl,--start-group,-lxil,-llwip4,-lgcc,-lc,--end-group
+'Finished building target: tcp_test.elf'
+' '
+'Invoking: ARM v8 Print Size'
+aarch64-none-elf-size tcp_test.elf  |tee "tcp_test.elf.size"
+   text	   data	    bss	    dec	    hex	filename
+ 134620	   7680	4346108	4488408	 447cd8	tcp_test.elf
+'Finished building: tcp_test.elf.size'
+' '
+
+20:10:48 Build Finished (took 1s.650ms)
+

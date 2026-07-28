@@ -1,0 +1,21 @@
+16:52:16 **** Incremental Build of configuration Debug for project test3 ****
+make all 
+'Building file: ../src/main.c'
+'Invoking: ARM v8 gcc compiler'
+aarch64-none-elf-gcc -Wall -O0 -g3 -c -fmessage-length=0 -MT"src/main.o" -IC:/Users/19916/Desktop/send3/vitis/send3/export/send3/sw/send3/standalone_domain/bspinclude/include -MMD -MP -MF"src/main.d" -MT"src/main.o" -o "src/main.o" "../src/main.c"
+'Finished building: ../src/main.c'
+' '
+'Building target: test3.elf'
+'Invoking: ARM v8 gcc linker'
+aarch64-none-elf-gcc -Wl,-T -Wl,../src/lscript.ld -LC:/Users/19916/Desktop/send3/vitis/send3/export/send3/sw/send3/standalone_domain/bsplib/lib -o "test3.elf"  ./src/main.o   -Wl,--start-group,-lxil,-lgcc,-lc,--end-group -Wl,--start-group,-lxil,-llwip4,-lgcc,-lc,--end-group
+'Finished building target: test3.elf'
+' '
+'Invoking: ARM v8 Print Size'
+aarch64-none-elf-size test3.elf  |tee "test3.elf.size"
+   text	   data	    bss	    dec	    hex	filename
+  53236	   2208	  23380	  78824	  133e8	test3.elf
+'Finished building: test3.elf.size'
+' '
+
+16:52:17 Build Finished (took 1s.424ms)
+

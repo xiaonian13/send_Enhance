@@ -1,0 +1,161 @@
+#include <stdio.h>
+#include "xparameters.h"
+#include "netif/xadapter.h"
+#include "platform.h"
+#include "platform_config.h"
+#include "lwip/tcp.h"
+#include "xil_cache.h"
+#include "xil_printf.h"
+#include "xaxivdma.h"
+#include "xvtc.h"
+#include "sleep.h"
+void tcp_fasttmr(void);
+void tcp_slowtmr(void);
+
+// ===== 视频与内存配置 =====
+#define ACTIVE_WIDTH        256
+#define ACTIVE_HEIGHT       256
+#define BYTES_PER_PIXEL     2
+#define STRIDE              (ACTIVE_WIDTH * BYTES_PER_PIXEL)
+#define FRAME_SIZE          (STRIDE * ACTIVE_HEIGHT)
+
+#define IMAGE_POOL_BASE     (UINTPTR)0x800000000ULL
+#define MAX_IMAGES          1000
+#define BLACK_FRAME_ADDR    (IMAGE_POOL_BASE + MAX_IMAGES * FRAME_SIZE)
+
+#define VDMA_DEVICE_ID      XPAR_AXIVDMA_0_DEVICE_ID
+#define VTC_DEVICE_ID       XPAR_VTC_0_DEVICE_ID
+
+// ===== 全局控制标志 (给网络回调函数使用) =====
+volatile int play_state = 1;          // 1: 播放, 0: 停止(黑屏)
+volatile u32 current_display_idx = 0; // 当前显示的图片索引 (0 ~ MAX_IMAGES-1)
+XAxiVdma AxiVdma;
+XVtc Vtc;
+
+// lwIP 相关的外部声明
+extern volatile int TcpFastTmrFlag;
+extern volatile int TcpSlowTmrFlag;
+static struct netif server_netif;
+struct netif *echo_netif;
+void lwip_init();
+int start_video_server(); // 我们自定义的网络服务启动函数
+
+// 生成一张纯黑的图，用于 STOP 状态
+static void GenerateBlackFrame() {
+    memset((void*)BLACK_FRAME_ADDR, 0, FRAME_SIZE);
+    Xil_DCacheFlushRange(BLACK_FRAME_ADDR, FRAME_SIZE);
+}
+
+// 初始化视频管线
+int InitVideoPipeline() {
+    XAxiVdma_Config *VdmaConfig;
+    XVtc_Config *VtcConfig;
+    XAxiVdma_DmaSetup ReadCfg;
+
+    GenerateBlackFrame(); // 准备好停播时的黑屏
+
+    VdmaConfig = XAxiVdma_LookupConfig(VDMA_DEVICE_ID);
+    XAxiVdma_CfgInitialize(&AxiVdma, VdmaConfig, VdmaConfig->BaseAddress);
+    XAxiVdma_Reset(&AxiVdma, XAXIVDMA_READ);
+    while (XAxiVdma_ResetNotDone(&AxiVdma, XAXIVDMA_READ));
+
+    // 配置 VDMA
+    memset(&ReadCfg, 0, sizeof(XAxiVdma_DmaSetup));
+    ReadCfg.VertSizeInput      = ACTIVE_HEIGHT;
+    ReadCfg.HoriSizeInput      = STRIDE;
+    ReadCfg.Stride             = STRIDE;
+    ReadCfg.EnableCircularBuf  = 1; // 保持循环发送
+    ReadCfg.EnableSync         = 0;
+    XAxiVdma_DmaConfig(&AxiVdma, XAXIVDMA_READ, &ReadCfg);
+
+    // 初始地址设为第 0 张图
+    UINTPTR initial_addr = IMAGE_POOL_BASE;
+    for (int i = 0; i < 3; i++) ReadCfg.FrameStoreStartAddr[i] = initial_addr;
+    XAxiVdma_DmaSetBufferAddr(&AxiVdma, XAXIVDMA_READ, ReadCfg.FrameStoreStartAddr);
+    XAxiVdma_DmaStart(&AxiVdma, XAXIVDMA_READ);
+
+    // 配置并强制启动 VTC
+    VtcConfig = XVtc_LookupConfig(VTC_DEVICE_ID);
+    XVtc_CfgInitialize(&Vtc, VtcConfig, VtcConfig->BaseAddress);
+    XVtc_Timing vtcTiming = {0};
+    vtcTiming.HActiveVideo  = ACTIVE_WIDTH; vtcTiming.HFrontPorch   = 8;
+    vtcTiming.HSyncWidth    = 16;           vtcTiming.HBackPorch    = 120;
+    vtcTiming.HSyncPolarity = 0;
+    vtcTiming.VActiveVideo  = ACTIVE_HEIGHT;vtcTiming.V0FrontPorch  = 4;
+    vtcTiming.V0SyncWidth   = 2;            vtcTiming.V0BackPorch   = 138;
+    vtcTiming.VSyncPolarity = 1;
+    XVtc_SetGeneratorTiming(&Vtc, &vtcTiming);
+    XVtc_Enable(&Vtc);
+
+    u32 ctrl_val = XVtc_ReadReg(VtcConfig->BaseAddress, 0x00);
+    XVtc_WriteReg(VtcConfig->BaseAddress, 0x00, ctrl_val | 0x22);
+
+    return 0;
+}
+
+int main() {
+    ip_addr_t ipaddr, netmask, gw;
+    unsigned char mac_ethernet_address[] = { 0x00, 0x0a, 0x35, 0x00, 0x01, 0x02 };
+    echo_netif = &server_netif;
+
+    init_platform();
+
+    // 静态 IP 配置 (建议固定 IP，方便 Python 脚本直连)
+    IP4_ADDR(&ipaddr,  192, 168,   1,  10);
+    IP4_ADDR(&netmask, 255, 255, 255,  0);
+    IP4_ADDR(&gw,      192, 168,   1,  1);
+
+    lwip_init();
+    if (!xemac_add(echo_netif, &ipaddr, &netmask, &gw, mac_ethernet_address, PLATFORM_EMAC_BASEADDR)) {
+        return -1;
+    }
+    netif_set_default(echo_netif);
+    platform_enable_interrupts();
+    netif_set_up(echo_netif);
+
+    xil_printf("IP configured: 192.168.1.10\r\n");
+
+    // 初始化硬件管线
+    InitVideoPipeline();
+    xil_printf("Video Pipeline Initialized.\r\n");
+
+    // 启动我们的双端口网络服务
+    start_video_server();
+
+    int last_play_state = -1;
+    u32 last_display_idx = 0xFFFFFFFF;
+
+
+    // ===== 核心主循环 =====
+        while (1) {
+            // 1. 处理网络定时器和收发
+            if (TcpFastTmrFlag) { tcp_fasttmr(); TcpFastTmrFlag = 0; }
+            if (TcpSlowTmrFlag) { tcp_slowtmr(); TcpSlowTmrFlag = 0; }
+            xemacif_input(echo_netif);
+
+            // 2. 动态调度 VDMA
+            if (play_state != last_play_state || (play_state == 1 && current_display_idx != last_display_idx)) {
+
+                // 无论切换图还是停止，都先强行停止 VDMA 引擎
+                XAxiVdma_DmaStop(&AxiVdma, XAXIVDMA_READ);
+
+                if (play_state == 1) {
+                    // 【播放模式】：赋予新图片地址，并重新拉起 VDMA
+                    UINTPTR target_addr = IMAGE_POOL_BASE + current_display_idx * FRAME_SIZE;
+                    UINTPTR AddrSet[3] = {target_addr, target_addr, target_addr};
+                    XAxiVdma_DmaSetBufferAddr(&AxiVdma, XAXIVDMA_READ, AddrSet);
+
+                    XAxiVdma_DmaStart(&AxiVdma, XAXIVDMA_READ); // 重新点火，开始发包
+                } else {
+                    // 【硬停止模式】：只 Stop 不 Start。
+                    // 此时 VDMA 不再读数据，视频时序断开，UDP 彻底停止发包！
+                    xil_printf("VDMA Engine Halted. UDP stream stopped.\r\n");
+                }
+
+                last_play_state = play_state;
+                last_display_idx = current_display_idx;
+            }
+        }
+    cleanup_platform();
+    return 0;
+}

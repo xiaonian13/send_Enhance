@@ -1,0 +1,239 @@
+#include "xaxivdma.h"
+#include "xvtc.h"
+#include "xparameters.h"
+#include "xil_printf.h"
+#include "xil_cache.h"
+#include "sleep.h"
+#include <string.h>
+#include <stdlib.h>
+
+// ===== 配置参数 =====
+// 低端 DDR，256MB 偏移处（避开 PS 预留区，通常安全）
+#define FRAME_BUFFER_ADDR   (UINTPTR)0x10000000
+
+#define ACTIVE_WIDTH        256
+#define ACTIVE_HEIGHT       256
+#define BYTES_PER_PIXEL     2
+#define STRIDE              (ACTIVE_WIDTH * BYTES_PER_PIXEL)
+#define FRAME_SIZE          (STRIDE * ACTIVE_HEIGHT)
+
+#define VDMA_DEVICE_ID      XPAR_AXIVDMA_0_DEVICE_ID
+#define VTC_DEVICE_ID       XPAR_VTC_0_DEVICE_ID
+#define NUM_FRAMES          3
+
+static XAxiVdma AxiVdma;
+static XVtc Vtc;
+
+#define PRINT_DELAY()   usleep(50000)   // 50ms，让 UART 发出
+
+// 生成 256x256 灰度测试图
+static void GenerateTestImage(UINTPTR Addr) {
+    u16 *Ptr = (u16*)Addr;
+    u32 i, total = ACTIVE_WIDTH * ACTIVE_HEIGHT;
+    u16 gray;
+
+    for (i = 0; i < total; i++) {
+        switch ((i % ACTIVE_WIDTH) / 32) {
+            case 0:  gray = 0x0000; break;
+            case 1:  gray = 0x2000; break;
+            case 2:  gray = 0x4000; break;
+            case 3:  gray = 0x6000; break;
+            case 4:  gray = 0x8000; break;
+            case 5:  gray = 0xA000; break;
+            case 6:  gray = 0xC000; break;
+            default: gray = 0xFFFF; break;
+        }
+        Ptr[i] = gray;
+    }
+    // D-Cache 已禁用，数据已直接写入 DDR，无需 Flush
+    // 如果没禁用 D-Cache，这里需要 Xil_DCacheFlushRange(Addr, FRAME_SIZE);
+}
+
+// 验证 DDR 内容
+static void VerifyDDR(UINTPTR Addr) {
+    u16 *Ptr = (u16*)Addr;
+    xil_printf("   DDR[0x%X] = 0x%04X (expect 0x0000)\r\n",
+               (unsigned int)Addr, Ptr[0]);
+    xil_printf("   DDR[0x%X] = 0x%04X (expect 0x2000)\r\n",
+               (unsigned int)(Addr + 64), Ptr[32]);
+    xil_printf("   DDR[0x%X] = 0x%04X (expect 0xFFFF)\r\n",
+               (unsigned int)(Addr + 254), Ptr[127]);
+    PRINT_DELAY();
+}
+
+int main(void) {
+    XAxiVdma_Config *VdmaConfig;
+    XAxiVdma_DmaSetup ReadCfg;
+    XVtc_Config *VtcConfig;
+    int i, Status;
+
+    xil_printf("\r\n###############################\r\n");
+    xil_printf("### VDMA + VTC Master Mode ###\r\n");
+    xil_printf("###############################\r\n\r\n");
+    PRINT_DELAY();
+
+    // ==========================================
+    // 0. 禁用 D-Cache，确保写入直达 DDR
+    // ==========================================
+    xil_printf("0. Disabling D-Cache...\r\n");
+    Xil_DCacheDisable();
+    xil_printf("   D-Cache disabled, writes go direct to DDR\r\n");
+    PRINT_DELAY();
+
+    // ==========================================
+    // 1. 初始化 VTC（Slave 模式，等 vid_out 的 vtg_ce）
+    // ==========================================
+    xil_printf("1. Init VTC...\r\n");
+    PRINT_DELAY();
+
+    VtcConfig = XVtc_LookupConfig(VTC_DEVICE_ID);
+    if (VtcConfig == NULL) {
+        xil_printf("   ERROR: VTC LookupConfig failed\r\n");
+        return -1;
+    }
+    xil_printf("   VTC Base=0x%08X\r\n", (unsigned int)VtcConfig->BaseAddress);
+    PRINT_DELAY();
+
+    Status = XVtc_CfgInitialize(&Vtc, VtcConfig, VtcConfig->BaseAddress);
+    if (Status != XST_SUCCESS) {
+        xil_printf("   ERROR: VTC CfgInit failed %d\r\n", Status);
+        return -1;
+    }
+
+    // 配置 VTC 时序
+    XVtc_Timing vtcTiming;
+    memset(&vtcTiming, 0, sizeof(XVtc_Timing));
+
+    vtcTiming.HActiveVideo  = ACTIVE_WIDTH;
+    vtcTiming.HFrontPorch  = 0;
+    vtcTiming.HSyncWidth   = 16;
+    vtcTiming.HBackPorch   = 128;
+    vtcTiming.HSyncPolarity = 0;
+
+    vtcTiming.VActiveVideo  = ACTIVE_HEIGHT;
+    vtcTiming.V0FrontPorch  = 0;
+    vtcTiming.V0SyncWidth   = 2;
+    vtcTiming.V0BackPorch   = 142;
+    vtcTiming.VSyncPolarity = 0;
+
+    XVtc_SetGeneratorTiming(&Vtc, &vtcTiming);
+    XVtc_Enable(&Vtc);
+    // Master 模式：不调用 XVtc_EnableGenerator()
+    // vid_out 会在检测到 VDMA 数据流后自动拉 vtg_ce
+
+    xil_printf("   VTC configured (waiting for vtg_ce from vid_out)\r\n");
+    PRINT_DELAY();
+
+    // ==========================================
+    // 2. 生成测试图像并验证 DDR
+    // ==========================================
+    xil_printf("2. Generating test image @ 0x%X...\r\n",
+               (unsigned int)FRAME_BUFFER_ADDR);
+    PRINT_DELAY();
+
+    GenerateTestImage(FRAME_BUFFER_ADDR);
+
+    xil_printf("   Verifying DDR content...\r\n");
+    PRINT_DELAY();
+    VerifyDDR(FRAME_BUFFER_ADDR);
+
+    // ==========================================
+    // 3. 初始化 VDMA
+    // ==========================================
+    xil_printf("3. Init VDMA...\r\n");
+    PRINT_DELAY();
+
+    VdmaConfig = XAxiVdma_LookupConfig(VDMA_DEVICE_ID);
+    if (VdmaConfig == NULL) {
+        xil_printf("   ERROR: VDMA LookupConfig failed\r\n");
+        return -1;
+    }
+    xil_printf("   VDMA Base=0x%08X\r\n", (unsigned int)VdmaConfig->BaseAddress);
+    PRINT_DELAY();
+
+    Status = XAxiVdma_CfgInitialize(&AxiVdma, VdmaConfig, VdmaConfig->BaseAddress);
+    if (Status != XST_SUCCESS) {
+        xil_printf("   ERROR: VDMA CfgInit failed %d\r\n", Status);
+        return -1;
+    }
+
+    // 停止 MM2S
+    XAxiVdma_DmaStop(&AxiVdma, XAXIVDMA_READ);
+    xil_printf("   MM2S stopped\r\n");
+    PRINT_DELAY();
+
+    // 配置 VDMA
+    memset(&ReadCfg, 0, sizeof(XAxiVdma_DmaSetup));
+    ReadCfg.VertSizeInput      = ACTIVE_HEIGHT;
+    ReadCfg.HoriSizeInput      = STRIDE;
+    ReadCfg.Stride             = STRIDE;
+    ReadCfg.FrameDelay         = 0;
+    ReadCfg.EnableCircularBuf  = 1;
+    ReadCfg.EnableSync         = 0;
+    ReadCfg.PointNum           = 0;
+    ReadCfg.EnableFrameCounter = 0;
+    ReadCfg.FixedFrameStoreAddr = 0;
+
+    Status = XAxiVdma_DmaConfig(&AxiVdma, XAXIVDMA_READ, &ReadCfg);
+    if (Status != XST_SUCCESS) {
+        xil_printf("   ERROR: DmaConfig failed %d\r\n", Status);
+        return -1;
+    }
+    xil_printf("   DmaConfig OK\r\n");
+    PRINT_DELAY();
+
+    // 设置所有帧缓冲都指向同一地址
+    for (i = 0; i < NUM_FRAMES; i++) {
+        ReadCfg.FrameStoreStartAddr[i] = FRAME_BUFFER_ADDR;
+    }
+    Status = XAxiVdma_DmaSetBufferAddr(&AxiVdma, XAXIVDMA_READ,
+                                         ReadCfg.FrameStoreStartAddr);
+    if (Status != XST_SUCCESS) {
+        xil_printf("   ERROR: SetBufferAddr failed %d\r\n", Status);
+        return -1;
+    }
+    xil_printf("   Buffer Addr = 0x%X\r\n", (unsigned int)FRAME_BUFFER_ADDR);
+    PRINT_DELAY();
+
+    // 启动 VDMA
+    Status = XAxiVdma_DmaStart(&AxiVdma, XAXIVDMA_READ);
+    if (Status != XST_SUCCESS) {
+        xil_printf("   ERROR: DmaStart failed %d\r\n", Status);
+        return -1;
+    }
+    xil_printf("   VDMA MM2S Started!\r\n");
+    xil_printf("   vid_out should now pull vtg_ce HIGH...\r\n");
+    PRINT_DELAY();
+
+    // ==========================================
+    // 4. 主循环
+    // ==========================================
+    xil_printf("=== PIPELINE RUNNING ===\r\n");
+    PRINT_DELAY();
+
+    int seconds = 0;
+    u32 Err, StatusReg;
+    while (1) {
+        sleep(1);
+        seconds++;
+
+        // 读 VDMA 错误
+        Err = XAxiVdma_GetDmaChannelErrors(&AxiVdma, XAXIVDMA_READ);
+
+        // 读 VDMA 状态寄存器
+        StatusReg = XAxiVdma_ReadReg(VdmaConfig->BaseAddress,
+                                      XAXIVDMA_SR_OFFSET);
+
+        if (Err != 0) {
+            xil_printf("[%ds] VDMA Err=0x%08X Stat=0x%08X\r\n",
+                       seconds, Err, StatusReg);
+            XAxiVdma_ClearDmaChannelErrors(&AxiVdma, XAXIVDMA_READ, Err);
+        } else {
+            // Stat bit0 = 1 表示 Running
+            xil_printf("[%ds] OK  Stat=0x%08X\r\n", seconds, StatusReg);
+        }
+        PRINT_DELAY();
+    }
+
+    return 0;
+}

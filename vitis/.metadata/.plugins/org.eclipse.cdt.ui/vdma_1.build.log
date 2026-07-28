@@ -1,0 +1,21 @@
+16:49:50 **** Incremental Build of configuration Debug for project vdma_1 ****
+make all 
+'Building file: ../src/vdma.c'
+'Invoking: ARM v8 gcc compiler'
+aarch64-none-elf-gcc -Wall -O0 -g3 -c -fmessage-length=0 -MT"src/vdma.o" -IC:/Users/19916/Desktop/send3/vitis/send3/export/send3/sw/send3/standalone_domain/bspinclude/include -MMD -MP -MF"src/vdma.d" -MT"src/vdma.o" -o "src/vdma.o" "../src/vdma.c"
+'Finished building: ../src/vdma.c'
+' '
+'Building target: vdma_1.elf'
+'Invoking: ARM v8 gcc linker'
+aarch64-none-elf-gcc -Wl,-T -Wl,../src/lscript.ld -LC:/Users/19916/Desktop/send3/vitis/send3/export/send3/sw/send3/standalone_domain/bsplib/lib -o "vdma_1.elf"  ./src/vdma.o ./src/vdma_api.o   -Wl,--start-group,-lxil,-lgcc,-lc,--end-group -Wl,--start-group,-lxil,-llwip4,-lgcc,-lc,--end-group
+'Finished building target: vdma_1.elf'
+' '
+'Invoking: ARM v8 Print Size'
+aarch64-none-elf-size vdma_1.elf  |tee "vdma_1.elf.size"
+   text	   data	    bss	    dec	    hex	filename
+  57244	   2208	  24044	  83496	  14628	vdma_1.elf
+'Finished building: vdma_1.elf.size'
+' '
+
+16:49:51 Build Finished (took 1s.506ms)
+

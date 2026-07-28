@@ -1,0 +1,195 @@
+#include "xaxivdma.h"
+#include "xvtc.h"
+#include "xparameters.h"
+#include "xil_printf.h"
+#include "xil_cache.h"
+#include "sleep.h"     // Xilinx 自带，不要用 unistd.h
+#include <string.h>
+
+// ===== 配置参数 =====
+#define FRAME_BUFFER_ADDR   0x10000000UL
+
+#define ACTIVE_WIDTH        256
+#define ACTIVE_HEIGHT       256
+#define BYTES_PER_PIXEL     2
+#define STRIDE              (ACTIVE_WIDTH * BYTES_PER_PIXEL)
+#define FRAME_SIZE          (STRIDE * ACTIVE_HEIGHT)
+
+#define VDMA_DEVICE_ID      XPAR_AXIVDMA_0_DEVICE_ID
+#define VTC_DEVICE_ID       XPAR_VTC_0_DEVICE_ID
+
+#define NUM_FRAMES          3
+
+static XAxiVdma AxiVdma;
+static XVtc Vtc;
+
+// 延时，确保 UART 打印发出去
+// Xilinx BSP 的 usleep 参数是 微秒
+#define PRINT_DELAY()   usleep(100000)
+
+static void GenerateTestImage(UINTPTR Addr) {
+    u16 *Ptr = (u16*)Addr;
+    u32 x, y;
+    u16 gray;
+
+    for (y = 0; y < ACTIVE_HEIGHT; y++) {
+        for (x = 0; x < ACTIVE_WIDTH; x++) {
+            switch (x / 32) {
+                case 0:  gray = 0x0000; break;
+                case 1:  gray = 0x2000; break;
+                case 2:  gray = 0x4000; break;
+                case 3:  gray = 0x6000; break;
+                case 4:  gray = 0x8000; break;
+                case 5:  gray = 0xA000; break;
+                case 6:  gray = 0xC000; break;
+                default: gray = 0xFFFF; break;
+            }
+            Ptr[y * ACTIVE_WIDTH + x] = gray;
+        }
+    }
+    Xil_DCacheFlushRange(Addr, FRAME_SIZE);
+}
+
+int main(void) {
+    XAxiVdma_Config *VdmaConfig;
+    XAxiVdma_DmaSetup ReadCfg;
+    XVtc_Config *VtcConfig;
+    int i, Status;
+
+    xil_printf("\r\n=== VDMA + VTC Init ===\r\n");
+    PRINT_DELAY();
+
+    // ==========================================
+    // 1. 初始化 VTC
+    // ==========================================
+    xil_printf("1. Init VTC...\r\n"); PRINT_DELAY();
+
+    VtcConfig = XVtc_LookupConfig(VTC_DEVICE_ID);
+    if (VtcConfig == NULL) {
+        xil_printf("   ERROR: VTC LookupConfig failed\r\n"); PRINT_DELAY();
+        return -1;
+    }
+    xil_printf("   VTC BaseAddr = 0x%X\r\n", (unsigned int)VtcConfig->BaseAddress); PRINT_DELAY();
+
+    Status = XVtc_CfgInitialize(&Vtc, VtcConfig, VtcConfig->BaseAddress);
+    if (Status != XST_SUCCESS) {
+        xil_printf("   ERROR: VTC CfgInit failed %d\r\n", Status); PRINT_DELAY();
+        return -1;
+    }
+    xil_printf("   VTC CfgInit OK\r\n"); PRINT_DELAY();
+
+    XVtc_Timing vtcTiming;
+    memset(&vtcTiming, 0, sizeof(XVtc_Timing));
+
+    vtcTiming.HActiveVideo  = ACTIVE_WIDTH;
+    vtcTiming.HFrontPorch  = 0;
+    vtcTiming.HSyncWidth   = 16;
+    vtcTiming.HBackPorch   = 128;
+    vtcTiming.HSyncPolarity = 0;
+
+    vtcTiming.VActiveVideo  = ACTIVE_HEIGHT;
+    vtcTiming.V0FrontPorch  = 0;
+    vtcTiming.V0SyncWidth   = 2;
+    vtcTiming.V0BackPorch   = 142;
+    vtcTiming.VSyncPolarity = 0;
+
+    XVtc_SetGeneratorTiming(&Vtc, &vtcTiming);
+    XVtc_Enable(&Vtc);
+    XVtc_EnableGenerator(&Vtc);
+
+    xil_printf("   VTC started\r\n"); PRINT_DELAY();
+
+    // ==========================================
+    // 2. 初始化 VDMA
+    // ==========================================
+    xil_printf("2. Init VDMA...\r\n"); PRINT_DELAY();
+
+    xil_printf("   2a. LookupConfig...\r\n"); PRINT_DELAY();
+    VdmaConfig = XAxiVdma_LookupConfig(VDMA_DEVICE_ID);
+    if (VdmaConfig == NULL) {
+        xil_printf("   ERROR: VDMA LookupConfig failed\r\n"); PRINT_DELAY();
+        return -1;
+    }
+    xil_printf("   2b. Base=0x%X\r\n", (unsigned int)VdmaConfig->BaseAddress); PRINT_DELAY();
+
+    xil_printf("   2c. CfgInitialize...\r\n"); PRINT_DELAY();
+    Status = XAxiVdma_CfgInitialize(&AxiVdma, VdmaConfig, VdmaConfig->BaseAddress);
+    if (Status != XST_SUCCESS) {
+        xil_printf("   ERROR: CfgInit failed %d\r\n", Status); PRINT_DELAY();
+        return -1;
+    }
+    xil_printf("   2d. CfgInit OK\r\n"); PRINT_DELAY();
+
+    // 生成测试图像
+    xil_printf("   2e. GenerateTestImage...\r\n"); PRINT_DELAY();
+    GenerateTestImage(FRAME_BUFFER_ADDR);
+    xil_printf("   2f. Image OK\r\n"); PRINT_DELAY();
+
+    // 停止 MM2S
+    xil_printf("   2g. DmaStop...\r\n"); PRINT_DELAY();
+    XAxiVdma_DmaStop(&AxiVdma, XAXIVDMA_READ);
+    xil_printf("   2h. DmaStop OK\r\n"); PRINT_DELAY();
+
+    // 配置 VDMA
+    memset(&ReadCfg, 0, sizeof(XAxiVdma_DmaSetup));
+    ReadCfg.VertSizeInput      = ACTIVE_HEIGHT;
+    ReadCfg.HoriSizeInput      = STRIDE;
+    ReadCfg.Stride             = STRIDE;
+    ReadCfg.FrameDelay         = 0;
+    ReadCfg.EnableCircularBuf  = 1;
+    ReadCfg.EnableSync         = 0;
+    ReadCfg.PointNum           = 0;
+    ReadCfg.EnableFrameCounter = 0;
+    ReadCfg.FixedFrameStoreAddr = 0;
+
+    xil_printf("   2i. DmaConfig...\r\n"); PRINT_DELAY();
+    Status = XAxiVdma_DmaConfig(&AxiVdma, XAXIVDMA_READ, &ReadCfg);
+    if (Status != XST_SUCCESS) {
+        xil_printf("   ERROR: DmaConfig failed %d\r\n", Status); PRINT_DELAY();
+        return -1;
+    }
+    xil_printf("   2j. DmaConfig OK\r\n"); PRINT_DELAY();
+
+    // 设置帧缓冲地址
+    for (i = 0; i < NUM_FRAMES; i++) {
+        ReadCfg.FrameStoreStartAddr[i] = FRAME_BUFFER_ADDR;
+    }
+    xil_printf("   2k. SetBufferAddr...\r\n"); PRINT_DELAY();
+    Status = XAxiVdma_DmaSetBufferAddr(&AxiVdma, XAXIVDMA_READ,
+                                         ReadCfg.FrameStoreStartAddr);
+    if (Status != XST_SUCCESS) {
+        xil_printf("   ERROR: SetBufferAddr failed %d\r\n", Status); PRINT_DELAY();
+        return -1;
+    }
+    xil_printf("   2l. SetBufferAddr OK\r\n"); PRINT_DELAY();
+
+    // 启动 VDMA
+    xil_printf("   2m. DmaStart...\r\n"); PRINT_DELAY();
+    Status = XAxiVdma_DmaStart(&AxiVdma, XAXIVDMA_READ);
+    if (Status != XST_SUCCESS) {
+        xil_printf("   ERROR: DmaStart failed %d\r\n", Status); PRINT_DELAY();
+        return -1;
+    }
+    xil_printf("   2n. DmaStart OK\r\n"); PRINT_DELAY();
+
+    xil_printf("=== PIPELINE RUNNING ===\r\n"); PRINT_DELAY();
+
+    // 主循环
+    int seconds = 0;
+    u32 Err;
+    while (1) {
+        sleep(1);
+        seconds++;
+
+        Err = XAxiVdma_GetDmaChannelErrors(&AxiVdma, XAXIVDMA_READ);
+        if (Err != 0) {
+            xil_printf("[%d sec] VDMA ERROR=0x%08X\r\n", seconds, Err);
+            XAxiVdma_ClearDmaChannelErrors(&AxiVdma, XAXIVDMA_READ, Err);
+        } else {
+            xil_printf("[%d sec] VDMA OK\r\n", seconds);
+        }
+        PRINT_DELAY();
+    }
+
+    return 0;
+}

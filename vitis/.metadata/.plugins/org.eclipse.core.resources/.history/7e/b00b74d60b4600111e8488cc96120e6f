@@ -1,0 +1,114 @@
+#include <stdio.h>
+#include <string.h>
+#include "lwip/err.h"
+#include "lwip/tcp.h"
+#include "xil_printf.h"
+#include "xil_cache.h"
+
+#define FRAME_SIZE          (256 * 256 * 2)
+#define IMAGE_POOL_BASE     (UINTPTR)0x800000000ULL
+
+// 引用 main.c 中的全局变量
+extern volatile int play_state;
+extern volatile u32 current_display_idx;
+
+// 数据接收状态变量
+static u32 current_write_img_idx = 0;
+static u32 current_write_offset = 0;
+
+// ==========================================
+// 端口 8080：数据接收回调 (狂暴写 DDR)
+// ==========================================
+err_t data_recv_callback(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t err) {
+    if (!p) {
+        tcp_close(tpcb);
+        tcp_recv(tpcb, NULL);
+        return ERR_OK;
+    }
+    tcp_recved(tpcb, p->len);
+
+    // 计算当前要拷贝的物理地址
+    UINTPTR dest_addr = IMAGE_POOL_BASE + (current_write_img_idx * FRAME_SIZE) + current_write_offset;
+    memcpy((void*)dest_addr, p->payload, p->len);
+    current_write_offset += p->len;
+
+    // 判断一张图是否接收完毕
+    if (current_write_offset >= FRAME_SIZE) {
+        // 【关键】刷 Cache，让 VDMA 能看到新数据
+        Xil_DCacheFlushRange(IMAGE_POOL_BASE + (current_write_img_idx * FRAME_SIZE), FRAME_SIZE);
+
+        xil_printf("-> Image %d Received & Cached.\r\n", current_write_img_idx);
+
+        current_write_img_idx++;
+        current_write_offset = 0; // 重置偏移量，准备收下一张
+    }
+
+    pbuf_free(p);
+    return ERR_OK;
+}
+
+err_t data_accept_callback(void *arg, struct tcp_pcb *newpcb, err_t err) {
+    tcp_recv(newpcb, data_recv_callback);
+    return ERR_OK;
+}
+
+// ==========================================
+// 端口 8081：指令接收回调 (极速解析)
+// ==========================================
+err_t cmd_recv_callback(void *arg, struct tcp_pcb *tpcb, struct pbuf *p, err_t err) {
+    if (!p) {
+        tcp_close(tpcb);
+        tcp_recv(tpcb, NULL);
+        return ERR_OK;
+    }
+    tcp_recved(tpcb, p->len);
+
+    char cmd[64] = {0};
+    u16 len = p->len < 63 ? p->len : 63;
+    memcpy(cmd, p->payload, len);
+
+    // 解析指令
+    if (strncmp(cmd, "STOP", 4) == 0) {
+        play_state = 0;
+        xil_printf("CMD Exec: STOPPED\r\n");
+    }
+    else if (strncmp(cmd, "PLAY:", 5) == 0) {
+        int idx = 0;
+        if (sscanf(cmd, "PLAY:%d", &idx) == 1) {
+            current_display_idx = idx;
+            play_state = 1;
+            xil_printf("CMD Exec: PLAYING Image %d\r\n", idx);
+        }
+    }
+
+    pbuf_free(p);
+    return ERR_OK;
+}
+
+err_t cmd_accept_callback(void *arg, struct tcp_pcb *newpcb, err_t err) {
+    tcp_recv(newpcb, cmd_recv_callback);
+    return ERR_OK;
+}
+
+// ==========================================
+// 启动双端口服务器
+// ==========================================
+int start_video_server() {
+    struct tcp_pcb *data_pcb, *cmd_pcb;
+
+    // 1. 绑定数据端口 (8080)
+    data_pcb = tcp_new_ip_type(IPADDR_TYPE_ANY);
+    tcp_bind(data_pcb, IP_ANY_TYPE, 8080);
+    data_pcb = tcp_listen(data_pcb);
+    tcp_accept(data_pcb, data_accept_callback);
+    xil_printf("Data Server listening on port 8080 (For Images)\r\n");
+
+    // 2. 绑定控制端口 (8081)
+    cmd_pcb = tcp_new_ip_type(IPADDR_TYPE_ANY);
+    tcp_bind(cmd_pcb, IP_ANY_TYPE, 8081);
+    cmd_pcb = tcp_listen(cmd_pcb);
+    tcp_accept(cmd_pcb, cmd_accept_callback);
+    xil_printf("Cmd Server listening on port 8081 (For Commands)\r\n");
+
+    return 0;
+}

@@ -1,0 +1,10 @@
+16:52:18 **** Build of configuration Debug for project test3_system ****
+make all 
+Generating bif file for the system project
+generate_system_bif.bat 52411 C:/Users/19916/Desktop/send3/vitis/send3/export/send3/send3.xpfm standalone_domain C:/Users/19916/Desktop/send3/vitis/test3_system/Debug/system.bif
+sdcard_gen --xpfm C:/Users/19916/Desktop/send3/vitis/send3/export/send3/send3.xpfm --sys_config send3 --bif C:/Users/19916/Desktop/send3/vitis/test3_system/Debug/system.bif --bitstream C:/Users/19916/Desktop/send3/vitis/test3/_ide/bitstream/design_1_wrapper.bit --elf C:/Users/19916/Desktop/send3/vitis/test3/Debug/test3.elf,psu_cortexa53_0
+creating BOOT.BIN using C:/Users/19916/Desktop/send3/vitis/test3/_ide/bitstream/design_1_wrapper.bit
+Running C:/FPGA/vivado/Vitis/2020.2/bin/bootgen -arch zynqmp -image C:/Users/19916/Desktop/send3/vitis/test3_system/Debug/sd_card_temp/boot.bif -w -o i BOOT.BIN
+
+16:52:35 Build Finished (took 16s.599ms)
+
